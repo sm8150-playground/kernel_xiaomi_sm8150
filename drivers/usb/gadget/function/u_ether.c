@@ -989,29 +989,15 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 
 	req->length = length;
 
-	/* throttle highspeed IRQ rate back slightly */
-	if (gadget_is_dualspeed(dev->gadget) &&
-			 (dev->gadget->speed == USB_SPEED_HIGH)) {
-		spin_lock_irqsave(&dev->req_lock, flags);
-		dev->tx_qlen++;
-		/*
-		 * Never leave the last free request without an interrupt:
-		 * if every request is in flight and none of them has IOC
-		 * set, the UDC defers their completion forever, the TX
-		 * queue stays stopped and no further packet can be sent.
-		 */
-		if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT ||
-				list_empty(&dev->tx_reqs)) {
-			req->no_interrupt = 0;
-			dev->tx_qlen = 0;
-		} else {
-			req->no_interrupt = 1;
-		}
-		spin_unlock_irqrestore(&dev->req_lock, flags);
-	} else {
-		req->no_interrupt = 0;
-	}
-
+	/*
+	 * Backport of fd9afd3cbe40 ("usb: gadget: u_ether: remove interrupt
+	 * throttling").  TX IRQ throttling is unsafe: the network stack
+	 * requires every SKB to be completed in finite time, and a request
+	 * left without IOC can defer its completion forever.  The CAF
+	 * aggregation path still sets no_interrupt from tx_complete, so make
+	 * sure a recycled request never starts with a stale flag.
+	 */
+	req->no_interrupt = 0;
 	retval = usb_ep_queue(in, req, GFP_ATOMIC);
 	switch (retval) {
 	default:
