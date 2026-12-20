@@ -1179,6 +1179,17 @@ static void ncm_tx_tasklet(unsigned long data)
 		ncm->netdev->netdev_ops->ndo_start_xmit(NULL, ncm->netdev);
 
 		ncm->timer_force_tx = false;
+
+		/*
+		 * If the NTB is still pending, the transmit path could not get
+		 * a free USB request (all of them were in flight).  Retry
+		 * later instead of leaving the NTB stuck until the network
+		 * stack sends another packet - it may never do so, because it
+		 * can be waiting for the ACK of the buffered NTB.
+		 */
+		if (ncm->skb_tx_data && !ncm->timer_stopping)
+			hrtimer_start(&ncm->task_timer, TX_TIMEOUT_NSECS,
+				      HRTIMER_MODE_REL);
 	}
 }
 
@@ -1719,7 +1730,12 @@ static struct usb_function_instance *ncm_alloc_inst(void)
 
 	mutex_init(&opts->lock);
 	opts->func_inst.free_func_inst = ncm_free_inst;
-	opts->net = gether_setup_default();
+	/*
+	 * Android tethering matches the NCM interface by name (ncm%d, see
+	 * config_tether_ncm_regexs).  Using the generic usb%d name makes
+	 * EthernetTracker claim the interface and IpServer never starts.
+	 */
+	opts->net = gether_setup_name_default("ncm");
 	if (IS_ERR(opts->net)) {
 		struct net_device *net = opts->net;
 		kfree(opts);
@@ -1770,6 +1786,7 @@ static void ncm_unbind(struct usb_configuration *c, struct usb_function *f)
 
 	DBG(c->cdev, "ncm unbind\n");
 
+	ncm->timer_stopping = true;
 	hrtimer_cancel(&ncm->task_timer);
 	tasklet_kill(&ncm->tx_tasklet);
 

@@ -667,7 +667,14 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
 				/* set when tx completion interrupt needed */
 				spin_lock(&dev->req_lock);
 				dev->tx_qlen++;
-				if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT) {
+				/*
+				 * Never leave the last free request without an
+				 * interrupt: if every request is in flight and
+				 * none of them has IOC set, the UDC defers their
+				 * completion forever and TX stays stopped.
+				 */
+				if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT ||
+						list_empty(&dev->tx_reqs)) {
 					new_req->no_interrupt = 0;
 					dev->tx_qlen = 0;
 				} else {
@@ -987,7 +994,14 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 			 (dev->gadget->speed == USB_SPEED_HIGH)) {
 		spin_lock_irqsave(&dev->req_lock, flags);
 		dev->tx_qlen++;
-		if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT) {
+		/*
+		 * Never leave the last free request without an interrupt:
+		 * if every request is in flight and none of them has IOC
+		 * set, the UDC defers their completion forever, the TX
+		 * queue stays stopped and no further packet can be sent.
+		 */
+		if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT ||
+				list_empty(&dev->tx_reqs)) {
 			req->no_interrupt = 0;
 			dev->tx_qlen = 0;
 		} else {
